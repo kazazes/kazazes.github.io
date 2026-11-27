@@ -1,1 +1,0 @@
-Serve static files here.

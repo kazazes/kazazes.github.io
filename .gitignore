@@ -44,3 +44,6 @@ Temporary Items
 
 
 # End of https://www.gitignore.io/api/macos,jekyll,visualstudiocode
+
+### Node (dev-only, used for local smoke checks) ###
+node_modules/
