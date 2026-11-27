@@ -23,6 +23,8 @@ Run `python3 -m http.server` from the repository root and open `http://localhost
 
 - The animation follows `prefers-reduced-motion`; the PLAY / PAUSE button at the bottom left overrides it and remembers the choice in `localStorage`.
 - The sky is the real one above the visitor: location comes from the browser time zone (no permission prompt), star positions from the current sidereal time.
+- Pointing at any star (or tapping it) names it: proper name, Bayer or Flamsteed designation, and magnitude.
+- SAIL hands the cruiser to the visitor: arrows or WASD steer and trim, Escape docks; touch screens get a hold-to-press pad. The wind comes from seaward, so reaches run across the view.
 - The Geran-6 airframe is an extrapolation; no imagery of it was public when this was built.
 - `window.__scene` exposes the modules for debugging, for example `__scene.air.trigger("engagement")` or `__scene.air.trigger("uap")`.
 

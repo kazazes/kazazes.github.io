@@ -175,6 +175,7 @@ function start() {
         if (modules[i].resize) modules[i].resize(world);
       }
     }
+    if (modules && modules[0].hover) clearSkyHover();
   }
 
   resize();
@@ -185,6 +186,224 @@ function start() {
   const tracks = createTracks();
   modules = [sky, ocean, surface, air];
   window.__scene = { world, sky, ocean, air, surface, tracks, composer };
+
+  const sailToggle = document.getElementById("sail-toggle");
+  const helmPad = document.getElementById("helm-pad");
+  const helmHud = document.getElementById("helm-hud");
+  const helmHint = document.getElementById("helm-hint");
+  const helmWind = document.getElementById("helm-wind");
+  const helmBoom = document.getElementById("helm-boom");
+  const helmIdeal = document.getElementById("helm-ideal");
+  const helmSpeed = document.getElementById("helm-speed");
+  const helmWindSpeed = document.getElementById("helm-wind-speed");
+  const helmCourse = document.getElementById("helm-course");
+  const helmSails = document.getElementById("helm-sails");
+  const helmDrive = document.getElementById("helm-drive-fill");
+  const helmButtons = helmPad.querySelectorAll("button");
+  const heldKeys = new Set();
+  const padHolds = new Map();
+  const padActions = new Set();
+  const sailKeys = new Set([
+    "arrowleft",
+    "arrowright",
+    "arrowup",
+    "arrowdown",
+    "a",
+    "d",
+    "w",
+    "s",
+  ]);
+  let sailing = false;
+  let hintUntil = 0;
+  let nextHud = 0;
+
+  function clearHelmInput() {
+    heldKeys.clear();
+    padActions.clear();
+    for (const holds of padHolds.values()) holds.clear();
+    for (const button of helmButtons) button.classList.remove("is-held");
+    if (surface.helm) surface.helm.input(0, 0);
+  }
+
+  function setSailing(on) {
+    on = Boolean(on && playing && surface.helm);
+    clearHelmInput();
+    if (surface.helm) surface.helm.engage(on);
+    sailing = on && surface.helm.engaged();
+    helmPad.hidden = !sailing;
+    helmHud.hidden = !sailing;
+    sailToggle.textContent = sailing ? "DOCK" : "SAIL";
+    sailToggle.setAttribute(
+      "aria-label",
+      sailing ? "Stop sailing and anchor" : "Sail the boat",
+    );
+    if (sailing) {
+      hintUntil = world.t + 8;
+      nextHud = 0;
+      helmHint.hidden = false;
+      helmHint.textContent = finePointer.matches
+        ? "ARROWS OR WASD: STEER AND TRIM   ESC: DOCK"
+        : "HOLD THE PAD TO STEER AND TRIM";
+    } else {
+      helmHint.hidden = true;
+      if (helmPad.contains(document.activeElement)) sailToggle.focus();
+    }
+  }
+
+  function dismissHelmHint() {
+    hintUntil = 0;
+    helmHint.hidden = true;
+  }
+
+  function blocksHelmKeys(event) {
+    return (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      (event.target instanceof Element &&
+        event.target.closest(
+          "a, button, input, textarea, select, [contenteditable]",
+        ) &&
+        event.target !== sailToggle)
+    );
+  }
+
+  sailToggle.hidden = !playing || !surface.helm;
+  sailToggle.addEventListener("click", () => setSailing(!sailing));
+  window.addEventListener("keydown", (event) => {
+    if (!sailing || blocksHelmKeys(event)) return;
+    const key = event.key.toLowerCase();
+    if (key === "escape") {
+      setSailing(false);
+      return;
+    }
+    if (!sailKeys.has(key)) return;
+    if (key.startsWith("arrow")) event.preventDefault();
+    heldKeys.add(key);
+    dismissHelmHint();
+  });
+  window.addEventListener("keyup", (event) => {
+    const key = event.key.toLowerCase();
+    if (sailing && key.startsWith("arrow") && heldKeys.has(key))
+      event.preventDefault();
+    heldKeys.delete(key);
+  });
+  window.addEventListener("blur", clearHelmInput);
+  document.addEventListener("visibilitychange", clearHelmInput);
+
+  for (const button of helmButtons) {
+    const action = button.dataset.helm;
+    const holds = new Set();
+    padHolds.set(button, holds);
+    function press(token) {
+      if (!sailing) return;
+      holds.add(token);
+      padActions.add(action);
+      button.classList.add("is-held");
+      dismissHelmHint();
+    }
+    function release(token) {
+      holds.delete(token);
+      if (!holds.size) {
+        padActions.delete(action);
+        button.classList.remove("is-held");
+      }
+    }
+    button.addEventListener("pointerdown", (event) => {
+      if (!sailing || (event.pointerType === "mouse" && event.button !== 0))
+        return;
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      press(event.pointerId);
+    });
+    button.addEventListener("pointerup", (event) => release(event.pointerId));
+    button.addEventListener("pointercancel", (event) =>
+      release(event.pointerId),
+    );
+    button.addEventListener("lostpointercapture", (event) =>
+      release(event.pointerId),
+    );
+    button.addEventListener("keydown", (event) => {
+      if (event.key !== " " && event.key !== "Enter") return;
+      event.preventDefault();
+      press("keyboard");
+    });
+    button.addEventListener("keyup", (event) => {
+      if (event.key !== " " && event.key !== "Enter") return;
+      event.preventDefault();
+      release("keyboard");
+    });
+    button.addEventListener("blur", () => release("keyboard"));
+  }
+
+  function sendHelmInput() {
+    if (!sailing || !surface.helm) return;
+    const port =
+      heldKeys.has("arrowleft") || heldKeys.has("a") || padActions.has("port");
+    const starboard =
+      heldKeys.has("arrowright") ||
+      heldKeys.has("d") ||
+      padActions.has("starboard");
+    const haul =
+      heldKeys.has("arrowup") || heldKeys.has("w") || padActions.has("haul");
+    const ease =
+      heldKeys.has("arrowdown") || heldKeys.has("s") || padActions.has("ease");
+    surface.helm.input(
+      Number(starboard) - Number(port),
+      Number(haul) - Number(ease),
+    );
+  }
+
+  function updateHelmHud() {
+    if (!sailing || !surface.helm || world.t < nextHud) return;
+    nextHud = world.t + 0.1;
+    const state = surface.helm.state();
+    const angle = Math.abs(state.twa);
+    const course =
+      angle < 38
+        ? "IN IRONS"
+        : angle < 55
+          ? "CLOSE HAULED"
+          : angle < 80
+            ? "CLOSE REACH"
+            : angle < 100
+              ? "BEAM REACH"
+              : angle < 145
+                ? "BROAD REACH"
+                : "RUNNING";
+    const tack = state.twa >= 0 ? "STBD" : "PORT";
+    const side = state.twa >= 0 ? 1 : -1;
+    helmWind.setAttribute("transform", `rotate(${state.twa} 60 60)`);
+    helmBoom.setAttribute(
+      "transform",
+      `rotate(${side * (10 + clamp(state.trim, 0, 1) * 75)} 60 60)`,
+    );
+    helmIdeal.setAttribute(
+      "transform",
+      `rotate(${side * (10 + clamp(state.ideal, 0, 1) * 75)} 60 60)`,
+    );
+    helmSpeed.textContent = `${state.speed.toFixed(1)} KN`;
+    helmWindSpeed.textContent = `WIND ${Math.round(state.wind)} KN`;
+    helmCourse.textContent = `${course} · ${tack}`;
+    helmSails.textContent = state.turnBack
+      ? "TURN BACK"
+      : state.sails === "irons"
+        ? "IN IRONS  BEAR AWAY"
+        : state.sails === "luffing"
+          ? "LUFFING  HAUL IN"
+          : state.sails === "stalled"
+            ? "STALLED  EASE"
+            : "TRIMMED";
+    helmSails.style.color =
+      state.turnBack || state.sails === "irons"
+        ? PALETTE.hostile
+        : state.sails === "good"
+          ? PALETTE.friendly
+          : PALETTE.ember;
+    helmDrive.style.transform = `scaleX(${clamp(state.drive, 0, 1)})`;
+    if (world.t >= hintUntil) helmHint.hidden = true;
+  }
 
   // Pool entries survive culling; shrinking the active list never discards them.
   const pool = [];
@@ -226,31 +445,62 @@ function start() {
       track.dead = contact.dead;
       track.name = contact.name;
       track.mag = contact.mag;
+      track.designation = contact.designation;
+      track.hover = contact.hover;
       list[trackCount++] = track;
     }
   }
 
   let pointerX = 0;
-  let pointerY = 0;
   let easedX = 0;
-  let easedY = 0;
+  let hoverTimer = 0;
+  function setSkyHover(x, y) {
+    if (!sky.hover) return;
+    sky.hover(x, y);
+    if (world.reduced) {
+      needsStill = true;
+      schedule();
+    }
+  }
+  function clearSkyHover() {
+    if (hoverTimer) window.clearTimeout(hoverTimer);
+    hoverTimer = 0;
+    setSkyHover(null);
+  }
+  function overSky(event) {
+    return (
+      event.target instanceof Element &&
+      !event.target.closest(".identity, .scene-controls, #helm-pad, #helm-hud")
+    );
+  }
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.pointerType !== "touch") return;
+      clearSkyHover();
+      if (!overSky(event)) return;
+      setSkyHover(event.clientX, event.clientY);
+      hoverTimer = window.setTimeout(clearSkyHover, 4000);
+    },
+    { passive: true },
+  );
+  document.addEventListener("pointerleave", clearSkyHover);
   window.addEventListener(
     "pointermove",
     (event) => {
-      if (
-        world.reduced ||
-        !finePointer.matches ||
-        event.pointerType === "touch"
-      )
-        return;
+      if (event.pointerType === "touch") return;
+      if (hoverTimer) window.clearTimeout(hoverTimer);
+      hoverTimer = 0;
+      if (overSky(event)) setSkyHover(event.clientX, event.clientY);
+      else clearSkyHover();
+      if (world.reduced || !finePointer.matches) return;
       pointerX = clamp((event.clientX / world.w) * 2 - 1, -1, 1);
-      pointerY = clamp((event.clientY / world.h) * 2 - 1, -1, 1);
     },
     { passive: true },
   );
   window.addEventListener("blur", () => {
     pointerX = 0;
-    pointerY = 0;
+    clearSkyHover();
   });
 
   let nextCaption = 20;
@@ -268,40 +518,39 @@ function start() {
       const ease = 1 - Math.exp(-world.dt * 3);
       const pointerEnabled = finePointer.matches;
       easedX += ((pointerEnabled ? pointerX : 0) - easedX) * ease;
-      easedY += ((pointerEnabled ? pointerY : 0) - easedY) * ease;
       camera.position.set(
-        STAGE.eye[0] + Math.sin(t * 0.19) * 0.12 + easedX * 0.8,
+        // The pointer shifts the eye sideways only. Turning the camera with it
+        // would slide the stars out from under the cursor while hovering them.
+        STAGE.eye[0] + Math.sin(t * 0.19) * 0.12 + easedX * 1.2,
         STAGE.eye[1] + Math.sin(t * 0.27) * 0.055,
         STAGE.eye[2] + Math.sin(t * 0.13) * 0.07,
       );
       camera.rotation.set(
-        restPitch +
-          Math.sin(t * 0.17) * 0.0015 -
-          easedY * THREE.MathUtils.degToRad(0.8),
-        Math.sin(t * 0.11) * 0.0018 - easedX * THREE.MathUtils.degToRad(1.5),
+        restPitch + Math.sin(t * 0.17) * 0.0015,
+        Math.sin(t * 0.11) * 0.0018,
         Math.sin(t * 0.23) * 0.0007,
       );
     }
     camera.updateMatrixWorld();
     sky.update(world);
     ocean.update(world);
+    sendHelmInput();
     surface.update(world);
+    updateHelmHud();
     air.update(world);
     composer.render();
     if (ctx) {
       ctx.clearRect(0, 0, world.w, world.h);
-      if (!world.reduced) {
-        frame.t = world.t;
-        frame.dt = world.dt;
-        frame.reduced = false;
-        trackCount = 0;
-        projectContacts(air.contacts());
-        projectContacts(surface.contacts());
-        projectContacts(sky.contacts());
-        list.length = trackCount;
-        tracks.update(frame, list);
-        tracks.draw(frame);
-      }
+      frame.t = world.t;
+      frame.dt = world.dt;
+      frame.reduced = world.reduced;
+      trackCount = 0;
+      projectContacts(air.contacts());
+      projectContacts(surface.contacts());
+      projectContacts(sky.contacts());
+      list.length = trackCount;
+      tracks.update(frame, list);
+      tracks.draw(frame);
     }
     if (world.t >= nextCaption) {
       updateCaption();
@@ -365,14 +614,16 @@ function start() {
       "aria-label",
       playing ? "Pause animation" : "Play animation",
     );
+    sailToggle.hidden = !playing || !surface.helm;
   }
   function setPlaying(value) {
     stop();
     playing = value;
+    if (!playing && sailing) setSailing(false);
     world.reduced = !playing;
     world.dt = 0;
     frame.reduced = world.reduced;
-    pointerX = pointerY = easedX = easedY = 0;
+    pointerX = easedX = 0;
     needsStill = true;
     updateMotionToggle();
     if (playing) schedule();

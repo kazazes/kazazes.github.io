@@ -1,6 +1,12 @@
 import * as THREE from "three";
-import { PALETTE, STAGE } from "./core.js";
-import { STAR_DATA, STAR_NAMES } from "./stars-data.js";
+import { PALETTE, STAGE, smoothstep } from "./core.js";
+import {
+  STAR_DATA,
+  STAR_NAMES,
+  STAR_DESIGNATIONS,
+  BAYER_LETTERS,
+  CONSTELLATIONS,
+} from "./stars-data.js";
 import { ZONE_NAMES, ZONE_COORDS } from "./tz-data.js";
 
 const TAU = Math.PI * 2;
@@ -77,12 +83,13 @@ function bytes(encoded) {
 
 // Decode once, not per frame or per sky rebuild.
 const catalog = bytes(STAR_DATA);
+const designationData = bytes(STAR_DESIGNATIONS);
 const count = catalog.byteLength / 10;
 const positions = new Float32Array(count * 3);
 const magnitudes = new Float32Array(count);
 const colours = new Float32Array(count);
 const phases = new Float32Array(count);
-const namedIndices = [];
+const catalogStars = [];
 for (let i = 0; i < count; i++) {
   const offset = i * 10;
   const hr = catalog.getUint16(offset, true);
@@ -94,7 +101,23 @@ for (let i = 0; i < count; i++) {
   magnitudes[i] = catalog.getInt16(offset + 6, true) / 100;
   colours[i] = catalog.getInt16(offset + 8, true) / 100;
   phases[i] = ((Math.imul(hr, 2654435761) >>> 0) / 4294967296) * TAU;
-  if (STAR_NAMES[hr]) namedIndices.push({ index: i, hr, name: STAR_NAMES[hr] });
+  const d = i * 4;
+  const letter = designationData.getUint8(d);
+  const component = designationData.getUint8(d + 1);
+  const flamsteed = designationData.getUint8(d + 2);
+  const constellation = CONSTELLATIONS[designationData.getUint8(d + 3)];
+  const designation = letter
+    ? `${BAYER_LETTERS[letter]}${component ? ` ${component}` : ""} ${constellation}`
+    : flamsteed
+      ? `${flamsteed} ${constellation}`
+      : `HR ${hr}`;
+  catalogStars.push({
+    id: `star-${hr}`,
+    name: STAR_NAMES[hr] || designation,
+    designation,
+    named: Boolean(STAR_NAMES[hr]),
+    mag: catalog.getInt16(offset + 6, true) / 100,
+  });
 }
 const zoneBytes = bytes(ZONE_COORDS);
 const zones = new Map();
@@ -311,23 +334,41 @@ export function createSky(world) {
   const viewProjection = new THREE.Matrix4();
   const frustum = new THREE.Frustum();
   const direction = new THREE.Vector3();
+  const projected = new THREE.Vector3();
   const candidates = [];
+  const visible = [];
   const reports = [];
-  const named = namedIndices.map((star) => ({
-    direction: new THREE.Vector3().fromArray(positions, star.index * 3),
+  const stars = catalogStars.map((metadata, index) => ({
+    direction: new THREE.Vector3().fromArray(positions, index * 3),
     local: new THREE.Vector3(),
+    named: metadata.named,
+    index,
+    energy: 0,
+    scintillation: 0,
+    reportedFrame: -1,
     first: -1,
     contact: {
-      id: `star-${star.hr}`,
+      id: metadata.id,
       kind: "star",
-      name: star.name,
-      mag: Math.round(magnitudes[star.index] * 100) / 100,
+      name: metadata.name,
+      designation: metadata.designation,
+      hover: false,
+      mag: metadata.mag,
       position: new THREE.Vector3(),
       velocity: new THREE.Vector3(),
       radius: 0,
       age: 0,
     },
   }));
+  let pointerX = null;
+  let pointerY = 0;
+  let hovered = null;
+  let frame = 0;
+
+  function hover(x, y) {
+    pointerX = Number.isFinite(x) && Number.isFinite(y) ? x : null;
+    pointerY = pointerX === null ? 0 : y;
+  }
   let nextOrientation = 0;
   let captionText = "";
 
@@ -338,10 +379,36 @@ export function createSky(world) {
       equatorialToWorldRotation(latitudeRadians, lst, rotation);
       equatorial.quaternion.setFromRotationMatrix(rotation);
       candidates.length = 0;
-      for (let i = 0; i < named.length; i++) {
-        const star = named[i];
+      visible.length = 0;
+      for (let i = 0; i < stars.length; i++) {
+        const star = stars[i];
         star.local.copy(star.direction).applyMatrix4(rotation);
-        if (star.local.y > Math.sin(8 * DEG)) candidates.push(star);
+        const altitude = star.local.y;
+        if (star.named && altitude > Math.sin(8 * DEG)) candidates.push(star);
+        if (altitude <= 0.0087265) continue;
+        // Mirror the shader's visibility floor, not the named-label cutoff.
+        const magnitude = magnitudes[i];
+        const flux = Math.pow(10, -0.4 * magnitude);
+        const brightEnergy = Math.min(
+          3.8,
+          0.95 * Math.pow(flux / 0.15848932, 0.6),
+        );
+        const middleEnergy = 0.95 * Math.pow(flux / 0.15848932, 0.45);
+        const faintEnergy = 0.4 * Math.pow(flux / 0.02511886, 0.5);
+        const blend = smoothstep(3.5, 4.0, magnitude);
+        const energy =
+          magnitude < 2
+            ? brightEnergy
+            : middleEnergy + (faintEnergy - middleEnergy) * blend;
+        const transmission = Math.exp(
+          -0.045 * (1 / Math.max(altitude + 0.035, 0.035) - 1),
+        );
+        star.energy =
+          energy * transmission * smoothstep(0.0087265, 0.035, altitude);
+        const low = Math.pow(1 - Math.max(altitude, 0), 3);
+        const bright = 1 - smoothstep(-1.5, 4.5, magnitude);
+        star.scintillation = (0.12 + low * 0.34) * (0.8 + bright * 0.2);
+        visible.push(star);
       }
       const minutes = Math.floor((lst / TAU) * 1440) % 1440;
       captionText = `SKY ${Math.abs(latitude).toFixed(1)}${latitude < 0 ? "S" : "N"} ${Math.abs(longitude).toFixed(1)}${longitude < 0 ? "W" : "E"}  LST ${String(Math.floor(minutes / 60)).padStart(2, "0")}h${String(minutes % 60).padStart(2, "0")}m  FACING ${facing}`;
@@ -359,6 +426,9 @@ export function createSky(world) {
     );
     frustum.setFromProjectionMatrix(viewProjection);
     reports.length = 0;
+    frame++;
+    if (hovered) hovered.contact.hover = false;
+    hovered = null;
     for (let i = 0; i < candidates.length; i++) {
       const star = candidates[i];
       direction
@@ -369,9 +439,52 @@ export function createSky(world) {
       if (!frustum.containsPoint(direction)) continue;
       if (star.first < 0) star.first = current.t;
       star.contact.age = current.t - star.first;
+      star.reportedFrame = frame;
       reports.push(star.contact);
+    }
+    if (pointerX !== null) {
+      let bestScore = Infinity;
+      for (let i = 0; i < visible.length; i++) {
+        const star = visible[i];
+        direction
+          .copy(star.local)
+          .multiplyScalar(STAGE.far * 0.8)
+          .add(current.camera.position);
+        if (!frustum.containsPoint(direction)) continue;
+        projected.copy(direction).applyMatrix4(viewProjection);
+        const dx = (projected.x * 0.5 + 0.5) * current.w - pointerX;
+        const dy = (0.5 - projected.y * 0.5) * current.h - pointerY;
+        const distanceSquared = dx * dx + dy * dy;
+        if (distanceSquared > 256) continue;
+        const phase = phases[star.index];
+        const time = uniforms.uTime.value;
+        const oscillation =
+          Math.sin(time * 14.45 + phase) * 0.65 +
+          Math.sin(time * 23.31 + phase * 3.7) * 0.35;
+        if (star.energy * (1 + oscillation * star.scintillation) < 0.0001)
+          continue;
+        // A bright neighbour can win at 5px, but cannot steal a direct hit at 14px.
+        const score = distanceSquared + Math.max(0, star.contact.mag) * 12;
+        if (score < bestScore) {
+          bestScore = score;
+          hovered = star;
+        }
+      }
+      if (hovered) {
+        const contact = hovered.contact;
+        contact.hover = true;
+        if (hovered.reportedFrame !== frame) {
+          contact.position
+            .copy(hovered.local)
+            .multiplyScalar(STAGE.far * 0.8)
+            .add(current.camera.position);
+          if (hovered.first < 0) hovered.first = current.t;
+          contact.age = current.t - hovered.first;
+          reports.push(contact);
+        }
+      }
     }
   }
   update(world);
-  return { update, contacts: () => reports, caption: () => captionText };
+  return { update, hover, contacts: () => reports, caption: () => captionText };
 }

@@ -44,8 +44,36 @@
  * @property {number} radius  metres, enclosing the object; ignored for stars
  * @property {number} age     seconds this object has existed
  * @property {boolean} [dead] true while a destroyed object is still reported (about 1.5 s)
- * @property {string} [name]  stars only: proper name
+ * @property {string} [name]  stars only: proper name, or designation if it has none
  * @property {number} [mag]   stars only: visual magnitude
+ * @property {string} [designation]  stars only: catalog designation, e.g. "ALPHA LYR", "61 CYG", "HR 1234"
+ * @property {boolean} [hover]  stars only: the visitor is pointing at this star
+ */
+
+/**
+ * @typedef {Object} HelmState  What the sailing HUD reads; one reused object.
+ * @property {number} speed    boat speed through the water, knots
+ * @property {number} twa      true wind angle, degrees, signed: 0 head to wind,
+ *   +90 wind on the starboard beam, -90 on the port beam, +-180 dead downwind
+ * @property {number} trim     sheet position: 0 hauled in tight, 1 eased all the way
+ * @property {number} ideal    the trim that would give full drive at this twa, 0..1
+ * @property {number} drive    how well the sails are working right now, 0..1
+ * @property {'irons'|'luffing'|'good'|'stalled'} sails
+ * @property {number} heel     degrees
+ * @property {number} wind     true wind speed, knots
+ * @property {boolean} turnBack  true while the boat is leaving the playable water
+ */
+
+/**
+ * @typedef {Object} Helm  surface.helm: the visitor sailing the boat.
+ * @property {(on: boolean) => void} engage  true: weigh anchor (or take over
+ *   wherever the boat is) and hand control to the visitor; false: the boat
+ *   anchors where it is and resumes its own routine
+ * @property {() => boolean} engaged
+ * @property {(rudder: number, sheet: number) => void} input  held controls,
+ *   called every frame while engaged: rudder -1 (turn to port) .. 1 (to
+ *   starboard); sheet -1 (ease out) .. 1 (haul in)
+ * @property {() => HelmState} state
  */
 
 /**
@@ -81,8 +109,10 @@
  * @property {number} vy    px/s
  * @property {number} age   seconds this object has been on screen
  * @property {boolean} [dead]  true while a destroyed object is still reported (about 1.5 s)
- * @property {string} [name]   stars only: proper name
+ * @property {string} [name]   stars only: proper name, or designation if it has none
  * @property {number} [mag]    stars only: visual magnitude
+ * @property {string} [designation]  stars only: catalog designation
+ * @property {boolean} [hover]  stars only: the visitor is pointing at this star
  */
 
 export const TAU = Math.PI * 2;

@@ -31,7 +31,14 @@ body {
   margin: 0;
   min-height: 100vh;
   min-height: 100dvh;
-  background: linear-gradient(180deg, #02040b 0%, #061226 44%, #0b2748 66%, #031629 86%, #01060c 100%);
+  background: linear-gradient(
+    180deg,
+    #02040b 0%,
+    #061226 44%,
+    #0b2748 66%,
+    #031629 86%,
+    #01060c 100%
+  );
 }
 
 #scene,
@@ -60,7 +67,9 @@ main {
   justify-content: flex-end;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: max(32px, env(safe-area-inset-top)) max(6vw, env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  padding: max(32px, env(safe-area-inset-top))
+    max(6vw, env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom))
+    max(24px, env(safe-area-inset-left));
   pointer-events: none;
 }
 
@@ -75,7 +84,9 @@ main {
   animation: arrive 900ms ease-out both;
 }
 
-@supports ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
+@supports (
+  (backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))
+) {
   .identity {
     /* Keep even a full-intensity flash dark enough behind small text. */
     background: rgba(2, 4, 11, 0.78);
@@ -103,7 +114,8 @@ h1 {
 .current,
 .links,
 #sky-caption {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .current {
@@ -177,14 +189,17 @@ h1 {
   pointer-events: none;
 }
 
-#motion-toggle {
+#motion-toggle,
+#sail-toggle,
+#helm-pad button {
   min-height: 28px;
   padding: 4px 8px;
   border: 1px solid rgba(207, 233, 255, 0.3);
   border-radius: 2px;
   background: transparent;
   color: rgba(207, 233, 255, 0.7);
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10px;
   line-height: 1.6;
   letter-spacing: 0.08em;
@@ -193,14 +208,160 @@ h1 {
 }
 
 #motion-toggle:hover,
-#motion-toggle:focus-visible {
+#motion-toggle:focus-visible,
+#sail-toggle:hover,
+#sail-toggle:focus-visible,
+#helm-pad button:hover,
+#helm-pad button:focus-visible {
   color: rgba(207, 233, 255, 0.75);
   border-color: currentColor;
 }
 
-#motion-toggle:focus-visible {
+#motion-toggle:focus-visible,
+#sail-toggle:focus-visible,
+#helm-pad button:focus-visible {
   outline: 2px solid rgba(207, 233, 255, 0.75);
   outline-offset: 3px;
+}
+
+#sail-toggle[hidden],
+#helm-pad[hidden],
+#helm-hud[hidden] {
+  display: none;
+}
+
+#helm-pad,
+#helm-hud {
+  position: fixed;
+  z-index: 3;
+  border: 1px solid rgba(207, 233, 255, 0.25);
+  border-radius: 3px;
+  background: rgba(2, 4, 11, 0.88);
+  color: rgba(207, 233, 255, 0.8);
+  font:
+    10px/1.6 "JetBrains Mono",
+    ui-monospace,
+    monospace;
+  letter-spacing: 0.035em;
+}
+
+#helm-pad {
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: repeat(4, 48px);
+  gap: 4px;
+  padding: 6px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#helm-pad button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+#helm-pad button.is-held {
+  color: #6fe3ff;
+  border-color: #6fe3ff;
+  background: rgba(111, 227, 255, 0.08);
+}
+
+#helm-hud {
+  left: max(20px, env(safe-area-inset-left));
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 68px);
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  width: 370px;
+  max-width: calc(100% - 40px);
+  padding: 8px;
+  pointer-events: none;
+}
+
+#helm-hud p {
+  margin: 0 0 4px;
+}
+
+.helm-hull {
+  stroke: rgba(207, 233, 255, 0.6);
+}
+
+.helm-no-go {
+  fill: rgba(255, 90, 60, 0.08);
+  stroke: rgba(255, 90, 60, 0.2);
+}
+
+.helm-wind-arrow,
+#helm-boom {
+  stroke: #6fe3ff;
+  stroke-width: 2;
+}
+
+#helm-ideal {
+  stroke: rgba(207, 233, 255, 0.3);
+  stroke-dasharray: 2 3;
+}
+
+.helm-drive {
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  background: rgba(207, 233, 255, 0.12);
+}
+
+#helm-drive-fill {
+  height: 100%;
+  background: #6fe3ff;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+#helm-hint {
+  grid-column: 1 / -1;
+  color: rgba(207, 233, 255, 0.7);
+  font-size: 9px;
+}
+
+@media (max-width: 719px) {
+  .scene-controls {
+    right: max(20px, env(safe-area-inset-right));
+    gap: 6px 12px;
+  }
+
+  #sky-caption {
+    flex-basis: 100%;
+  }
+
+  #helm-pad {
+    right: auto;
+    left: 50%;
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64px);
+    transform: translateX(-50%);
+  }
+
+  /* Compact and see-through on phones: the full-size readout sat on the boat. */
+  #helm-hud {
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 128px);
+    left: 50%;
+    transform: translateX(-50%);
+    grid-template-columns: 64px minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 4px 8px;
+    background: rgba(2, 4, 11, 0.45);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  #helm-hud svg {
+    width: 64px;
+    height: 64px;
+  }
+
+  #helm-hud p {
+    margin-bottom: 1px;
+  }
 }
 
 @keyframes arrive {
@@ -218,7 +379,10 @@ h1 {
   main {
     align-items: flex-start;
     justify-content: center;
-    padding: max(22px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    padding: max(22px, env(safe-area-inset-top))
+      max(18px, env(safe-area-inset-right))
+      max(48px, env(safe-area-inset-bottom))
+      max(18px, env(safe-area-inset-left));
   }
 
   .identity {

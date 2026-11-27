@@ -55,6 +55,32 @@
     <div class="scene-controls">
       <p id="sky-caption" aria-hidden="true"></p>
       <button id="motion-toggle" type="button" aria-label="Play animation">PLAY</button>
+      <button id="sail-toggle" type="button" aria-label="Sail the boat" hidden>SAIL</button>
+    </div>
+    <div id="helm-hud" aria-hidden="true" hidden>
+      <svg viewBox="0 0 120 120" width="120" height="120" fill="none">
+        <g id="helm-wind">
+          <path class="helm-no-go" d="M60 60 29.2 20.6 A50 50 0 0 1 90.8 20.6 Z" />
+          <path class="helm-wind-arrow" d="M60 10 V43 M55 36 60 43 65 36" />
+        </g>
+        <path class="helm-hull" d="M60 32 Q43 48 48 89 Q60 97 72 89 Q77 48 60 32 Z" />
+        <line id="helm-ideal" x1="60" y1="60" x2="60" y2="102" />
+        <line id="helm-boom" x1="60" y1="60" x2="60" y2="99" />
+        <circle class="helm-hull" cx="60" cy="60" r="2" />
+      </svg>
+      <div class="helm-readout">
+        <p><span id="helm-speed">0.0 KN</span> <span id="helm-wind-speed">WIND 0 KN</span></p>
+        <p id="helm-course"></p>
+        <p id="helm-sails"></p>
+        <div class="helm-drive"><div id="helm-drive-fill"></div></div>
+      </div>
+      <p id="helm-hint"></p>
+    </div>
+    <div id="helm-pad" role="group" aria-label="Boat steering and sail trim" hidden>
+      <button type="button" data-helm="port" aria-label="Steer to port">←</button>
+      <button type="button" data-helm="starboard" aria-label="Steer to starboard">→</button>
+      <button type="button" data-helm="haul" aria-label="Haul the sheet in">TRIM</button>
+      <button type="button" data-helm="ease" aria-label="Ease the sheet out">EASE</button>
     </div>
     <script type="module" src="/assets/js/main.js"></script>
   </body>

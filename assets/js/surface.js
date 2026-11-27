@@ -2,6 +2,9 @@ import * as THREE from "three";
 import { PALETTE, STAGE, clamp, rand } from "./core.js";
 
 const PARTICLE_CAP = 720;
+const KNOT = 0.514444;
+const RAD = Math.PI / 180;
+const angle = (v) => Math.atan2(Math.sin(v), Math.cos(v));
 
 function material(color, intensity = 1) {
   return new THREE.MeshStandardMaterial({
@@ -206,7 +209,14 @@ function makeSailboat(dark, deck, sailMat, hullMat, trimMat) {
     -0.85,
   );
   mesh(root, new THREE.BoxGeometry(2.5, 0.14, 0.16), trimMat, 0, 9.2, -0.85);
-  mesh(root, new THREE.BoxGeometry(0.2, 0.2, 4.5), deck, 0, 3, 1.35);
+  const boom = mesh(
+    root,
+    new THREE.BoxGeometry(0.2, 0.2, 4.5),
+    deck,
+    0,
+    3,
+    1.35,
+  );
   const railSegments = [];
   for (let i = 0; i < 20; i++) {
     for (const side of [-1, 1]) {
@@ -273,17 +283,46 @@ function makeSailboat(dark, deck, sailMat, hullMat, trimMat) {
     0.7,
   );
   const deployed = new THREE.Group();
-  mesh(
-    deployed,
-    sail([0, 3.15, -0.78], [0, 13.8, -0.78], [0, 3.15, 3.5], 0.7),
+  const mainPivot = new THREE.Group();
+  mainPivot.position.z = -0.78;
+  const main = mesh(
+    mainPivot,
+    sail([0, 3.15, 0], [0, 15.5, 0], [0, 3.15, 4.28], 0.7),
     sailMat,
   );
-  mesh(
-    deployed,
-    sail([0, 1, -5.55], [0, 11.7, -2.42], [0, 2, -0.95], 0.35),
+  const jibPivot = new THREE.Group();
+  jibPivot.position.z = -5.55;
+  const headsail = mesh(
+    jibPivot,
+    sail([0, 1, 0], [0, 14.7, 4.15], [0, 2, 4.6], 0.35),
     sailMat,
   );
+  deployed.add(mainPivot, jibPivot);
   root.add(deployed);
+  const vane = new THREE.Group();
+  vane.position.set(0, 16.9, -0.85);
+  const vaneShape = new THREE.BufferGeometry();
+  vaneShape.setAttribute(
+    "position",
+    new THREE.Float32BufferAttribute(
+      [-0.16, 0, 0.65, 0.16, 0, 0.65, 0, 0, -0.65],
+      3,
+    ),
+  );
+  const cloth = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(PALETTE.neutral).multiplyScalar(0.25),
+    side: THREE.DoubleSide,
+  });
+  mesh(vane, vaneShape, cloth);
+  root.add(vane);
+  const streamers = new THREE.Group();
+  streamers.position.set(0, 6.2, -0.85);
+  const streamerGeo = new THREE.PlaneGeometry(0.07, 0.85);
+  streamerGeo.rotateX(Math.PI / 2);
+  streamerGeo.translate(0, 0, 0.425);
+  mesh(streamers, streamerGeo, cloth, -0.8, 0, 0);
+  mesh(streamers, streamerGeo, cloth, 0.8, 0.65, 0);
+  root.add(streamers);
   const furled = new THREE.Group();
   const mainRoll = mesh(
     furled,
@@ -352,7 +391,23 @@ function makeSailboat(dark, deck, sailMat, hullMat, trimMat) {
     0.16,
   );
   root.userData.phase = "anchored";
-  return { root, deployed, furled, anchorLight, halo, red, green, rode };
+  return {
+    root,
+    deployed,
+    furled,
+    anchorLight,
+    halo,
+    red,
+    green,
+    rode,
+    mainPivot,
+    jibPivot,
+    main,
+    headsail,
+    boom,
+    vane,
+    streamers,
+  };
 }
 
 function makeWake(scene) {
@@ -593,14 +648,26 @@ export function createSurface(world, { ocean }) {
     0,
     -sailDistance,
   );
-  const anchorYaw = () =>
-    ((rand(55, 75) * Math.PI) / 180) * (Math.random() < 0.5 ? -1 : 1);
-  const initialYaw = anchorYaw();
+  // Air velocity is a world-space vector, not a compass "from" bearing:
+  // positive Z always blows from the sea toward the camera and the shore.
+  const windVelocity = new THREE.Vector3();
+  function updateWind(t) {
+    const bearing =
+      25 * RAD + 4 * RAD * Math.sin(t / 8.5) + RAD * Math.sin(t / 6);
+    const speed = (17 + 2 * Math.sin(t / 13) + 0.9 * Math.sin(t / 4.7)) * KNOT;
+    windVelocity.set(Math.sin(bearing) * speed, 0, Math.cos(bearing) * speed);
+  }
+  const windHeading = () => Math.atan2(windVelocity.x, windVelocity.z);
+  const windStrength = () => windVelocity.length() / KNOT;
+  updateWind(world.t);
+  const chooseTide = () => rand(55, 75) * RAD * (Math.random() < 0.5 ? -1 : 1);
+  let tideBearing = chooseTide();
+  const tideHeading = (t) => tideBearing + 12 * RAD * Math.sin(t * 0.12);
+  const initialYaw = tideHeading(world.t);
   const boat = {
     phase: "anchored",
     until: world.t + rand(60, 150),
     yaw: initialYaw,
-    anchorYaw: initialYaw,
     pitch: 0,
     roll: 0,
     pv: 0,
@@ -611,6 +678,71 @@ export function createSurface(world, { ocean }) {
     speed: 0,
     wake: 0,
     initialized: false,
+    turnRate: 0,
+    hoist: 0,
+    boomAngle: 0,
+    side: 1,
+    flog: 0,
+    heel: 0,
+    assist: 0,
+    reachSide: -1,
+    rudder: 0,
+    sheet: 0,
+    controlled: false,
+    tackSpeed: 0,
+    tackSide: 0,
+    tackRudder: 0,
+    tackTime: 0,
+  };
+  const helmState = {
+    speed: 0,
+    twa: 0,
+    trim: 0.5,
+    ideal: 0.5,
+    drive: 0,
+    sails: "irons",
+    heel: 0,
+    wind: 17,
+    turnBack: false,
+  };
+  let currentWorld = world;
+  function confine(w) {
+    const p = sailboat.root.position;
+    p.z = -clamp(-p.z, 80, 240);
+    p.x = clamp(p.x, w.xAt(0.03, -p.z), w.xAt(0.97, -p.z));
+    sailDistance = -p.z;
+  }
+  const helm = {
+    engage(on) {
+      const w = currentWorld;
+      if (w.reduced || on === boat.controlled) return;
+      boat.controlled = on;
+      boat.rudder = boat.sheet = 0;
+      if (on) {
+        confine(w);
+        sailboat.root.visible = true;
+        boat.assist =
+          boat.phase === "anchored" || boat.phase === "away" ? 4.5 : 0;
+        boat.reachSide =
+          sailboat.root.position.x > w.xAt(0.5, -sailboat.root.position.z)
+            ? 1
+            : -1;
+        boat.phase = "helmed";
+        helmState.trim = 0.5;
+        boat.flog = 0;
+      } else {
+        confine(w);
+        tideBearing = chooseTide();
+        boat.phase = "anchoring";
+        helmState.turnBack = false;
+      }
+    },
+    engaged: () => boat.controlled,
+    input(rudder, sheet) {
+      boat.rudder = Number.isFinite(rudder) ? clamp(rudder, -1, 1) : 0;
+      boat.sheet = Number.isFinite(sheet) ? clamp(sheet, -1, 1) : 0;
+    },
+    state: () => helmState,
   };
   const usvs = [];
   const ugvs = [];
@@ -835,10 +967,179 @@ export function createSurface(world, { ocean }) {
         sand ? 2 : 1,
       );
   }
+  function evaluateSails(w) {
+    const forwardX = -Math.sin(boat.yaw),
+      forwardZ = -Math.cos(boat.yaw);
+    const starboardX = Math.cos(boat.yaw),
+      starboardZ = -Math.sin(boat.yaw);
+    const twa = Math.atan2(
+      -(windVelocity.x * starboardX + windVelocity.z * starboardZ),
+      -(windVelocity.x * forwardX + windVelocity.z * forwardZ),
+    );
+    const degrees = Math.abs(twa) / RAD;
+    helmState.twa = twa / RAD;
+    helmState.wind = windStrength(w.t);
+    helmState.ideal =
+      degrees <= 90
+        ? clamp(0.05 + ((degrees - 45) / 45) * 0.45, 0, 0.5)
+        : 0.5 + ((degrees - 90) / 90) * 0.5;
+    const error = helmState.trim - helmState.ideal;
+    if (degrees < 38) {
+      helmState.sails = "irons";
+      helmState.drive = 0;
+    } else if (error > 0.16) {
+      helmState.sails = "luffing";
+      helmState.drive = Math.exp(-18 * (error - 0.06) ** 2);
+    } else if (error < -0.16) {
+      helmState.sails = "stalled";
+      helmState.drive = 0.5 + 0.5 * Math.exp(-18 * (error + 0.06) ** 2);
+    } else {
+      helmState.sails = "good";
+      helmState.drive = Math.exp(-3 * error * error);
+    }
+    if (boat.hoist < 1) helmState.drive *= boat.hoist;
+    helmState.speed = boat.speed / KNOT;
+    if (boat.flog > 0) helmState.drive *= Math.max(0.3, 1 - boat.flog);
+  }
+  function updateHelm(w) {
+    const root = sailboat.root;
+    const dt = w.dt;
+    boat.hoist = Math.min(1, boat.hoist + dt / 1.5);
+    helmState.trim = clamp(helmState.trim - boat.sheet * dt * 0.5, 0, 1);
+    evaluateSails(w);
+    const dist = -root.position.z;
+    const left = w.xAt(0.07, dist),
+      right = w.xAt(0.93, dist);
+    if (
+      root.position.x < left ||
+      root.position.x > right ||
+      dist < 86 ||
+      dist > 234
+    ) {
+      helmState.turnBack = true;
+    } else if (
+      root.position.x > w.xAt(0.17, dist) &&
+      root.position.x < w.xAt(0.83, dist) &&
+      dist > 102 &&
+      dist < 218
+    ) {
+      helmState.turnBack = false;
+    }
+    if (boat.tackSpeed > 0) {
+      boat.tackTime += dt;
+      if (
+        Math.abs(boat.rudder) < 0.5 ||
+        Math.sign(boat.rudder) !== boat.tackRudder ||
+        helmState.twa * boat.tackSide < -45 ||
+        boat.tackTime > 7 ||
+        helmState.turnBack
+      ) {
+        boat.tackSpeed = 0;
+      }
+    } else if (
+      Math.abs(boat.rudder) >= 0.5 &&
+      Math.abs(helmState.twa) < 70 &&
+      boat.rudder * helmState.twa > 0 &&
+      boat.speed >= 2.5 * KNOT &&
+      !helmState.turnBack
+    ) {
+      boat.tackSpeed = boat.speed;
+      boat.tackSide = Math.sign(helmState.twa);
+      boat.tackRudder = Math.sign(boat.rudder);
+      boat.tackTime = 0;
+    }
+    const steerage = Math.max(boat.speed, boat.tackSpeed);
+    const turnGain = boat.tackSpeed > 0 ? 0.65 : 0.38;
+    let turn = -boat.rudder * (0.065 + Math.min(steerage / 3.5, 1) * turnGain);
+    if (boat.assist > 0 && Math.abs(boat.rudder) < 0.01) {
+      const reach = windHeading(w.t) + (boat.reachSide * Math.PI) / 2;
+      turn = clamp(angle(reach - boat.yaw) * 1.8, -0.8, 0.8);
+      helmState.trim += (0.5 - helmState.trim) * (1 - Math.exp(-dt * 3));
+    }
+    boat.assist = Math.max(0, boat.assist - dt);
+    if (helmState.sails === "irons" && !helmState.turnBack) {
+      const side = Math.sign(helmState.twa) || boat.side;
+      turn += side * (Math.abs(boat.rudder) < 0.05 ? 0.13 : 0.02);
+    }
+    if (helmState.turnBack) {
+      const midX = w.xAt(0.5, 160);
+      let home = Math.atan2(
+        -(midX - root.position.x),
+        -(-160 - root.position.z),
+      );
+      const homeWind = angle(home - windHeading(w.t));
+      if (Math.abs(homeWind) < 50 * RAD) {
+        home = windHeading(w.t) + (Math.sign(homeWind) || boat.side) * 50 * RAD;
+      }
+      turn = clamp(angle(home - boat.yaw) * 1.4, -0.65, 0.65);
+    }
+    boat.turnRate += (turn - boat.turnRate) * (1 - Math.exp(-dt * 2.5));
+    boat.yaw = angle(boat.yaw + boat.turnRate * dt);
+    evaluateSails(w);
+    const a = Math.abs(helmState.twa);
+    const polar =
+      a < 38
+        ? 0
+        : a < 90
+          ? 5.5 + 2 * clamp((a - 45) / 45, 0, 1)
+          : a < 120
+            ? 7.5
+            : 7.5 - (1.5 * (a - 120)) / 60;
+    const target = (polar * KNOT * helmState.drive * helmState.wind) / 17;
+    boat.speed +=
+      (target - boat.speed) *
+      (1 -
+        Math.exp(
+          -dt /
+            (target > boat.speed
+              ? 4
+              : boat.tackSpeed > 0 && helmState.sails === "irons"
+                ? 6
+                : 2.5),
+        ));
+    const leeway = a < 85 ? boat.speed * 0.055 * Math.sin(a * RAD) : 0;
+    const windSpeed = windVelocity.length();
+    root.position.x +=
+      (-Math.sin(boat.yaw) * boat.speed +
+        (windVelocity.x / windSpeed) * leeway) *
+      dt;
+    root.position.z +=
+      (-Math.cos(boat.yaw) * boat.speed +
+        (windVelocity.z / windSpeed) * leeway) *
+      dt;
+    if (ocean.ground(root.position.x, root.position.z) > -0.5) {
+      root.position.x = previous.x;
+      root.position.z = previous.z;
+      helmState.turnBack = true;
+    }
+    confine(w);
+    boat.dir = -Math.sin(boat.yaw) >= 0 ? 1 : -1;
+  }
+
   function updateSail(w) {
     const root = sailboat.root;
     previous.copy(root.position);
-    if (!w.reduced) {
+    currentWorld = w;
+    updateWind(w.t);
+    if (boat.controlled && !w.reduced) {
+      updateHelm(w);
+    } else if (boat.phase === "anchoring" && !w.reduced) {
+      boat.speed *= Math.exp(-w.dt * 1.4);
+      boat.yaw +=
+        angle(windHeading(w.t) - boat.yaw) * (1 - Math.exp(-w.dt * 1.8));
+      boat.hoist = Math.max(0, boat.hoist - w.dt / 1.5);
+      root.position.x -= Math.sin(boat.yaw) * boat.speed * w.dt;
+      root.position.z -= Math.cos(boat.yaw) * boat.speed * w.dt;
+      confine(w);
+      if (
+        boat.speed < 0.08 &&
+        Math.abs(angle(boat.yaw - windHeading(w.t))) < 0.08
+      ) {
+        boat.phase = "anchored";
+        boat.speed = 0;
+        boat.until = w.t + rand(60, 150);
+      }
+    } else if (!w.reduced) {
       if (boat.phase === "anchored" && w.t >= boat.until) {
         boat.phase = "departing";
         boat.dir = Math.random() < 0.5 ? -1 : 1;
@@ -870,24 +1171,71 @@ export function createSurface(world, { ocean }) {
           boat.phase = "anchored";
           boat.until = w.t + rand(60, 150);
           boat.speed = 0;
-          boat.anchorYaw = anchorYaw();
+          tideBearing = chooseTide();
         }
       }
     }
     const anchored = boat.phase === "anchored" || w.reduced;
     root.visible = boat.phase !== "away";
-    sailboat.deployed.visible = !anchored;
-    sailboat.furled.visible = anchored;
+    const anchoring = boat.phase === "anchoring";
+    if (!boat.controlled && !anchoring) {
+      const yawTarget = anchored ? tideHeading(w.t) : (-boat.dir * Math.PI) / 2;
+      boat.yaw += angle(yawTarget - boat.yaw) * (1 - Math.exp(-w.dt * 0.7));
+      boat.hoist = anchored ? 0 : Math.min(1, boat.hoist + w.dt / 1.5);
+      evaluateSails(w);
+      helmState.trim = helmState.ideal;
+    }
+    evaluateSails(w);
+    if (anchored || anchoring || boat.phase === "away") helmState.drive = 0;
+    const twa = helmState.twa * RAD;
+    const newSide = Math.sign(twa) || boat.side;
+    if (newSide !== boat.side && Math.abs(twa) > 0.025) {
+      boat.side = newSide;
+      boat.flog = Math.abs(twa) > Math.PI / 2 ? 0.3 : 0.7;
+      if (Math.abs(twa) > Math.PI / 2) boat.rv += newSide * 0.08;
+    }
+    boat.flog = Math.max(0, boat.flog - w.dt);
+    const fluttering =
+      helmState.sails === "luffing" ||
+      helmState.sails === "irons" ||
+      boat.flog > 0;
+    const flutter = fluttering
+      ? Math.sin(w.t * 24) * 0.055 + Math.sin(w.t * 39) * 0.025
+      : 0;
+    const maxAngle = Math.max(
+      0.03,
+      Math.min(Math.PI / 2, Math.abs(twa) - 0.12),
+    );
+    const sheetAngle = Math.min(maxAngle, 0.06 + helmState.trim * 1.48);
+    const targetBoom = -boat.side * sheetAngle;
+    const crossing = boat.boomAngle * targetBoom < 0;
+    boat.boomAngle +=
+      (targetBoom - boat.boomAngle) *
+      (1 -
+        Math.exp(-w.dt * (crossing && Math.abs(twa) > Math.PI / 2 ? 10 : 6)));
+    sailboat.mainPivot.rotation.y = boat.boomAngle + flutter;
+    sailboat.jibPivot.rotation.y = boat.boomAngle * 0.65 + flutter * 1.4;
+    sailboat.main.scale.x = -boat.side * (1 + flutter * 2);
+    sailboat.headsail.scale.x = -boat.side * (1 + flutter * 2);
+    sailboat.deployed.scale.y = Math.max(0.001, boat.hoist);
+    sailboat.boom.rotation.y = boat.boomAngle;
+    sailboat.boom.position.x = Math.sin(boat.boomAngle) * 2.13;
+    sailboat.boom.position.z = -0.78 + Math.cos(boat.boomAngle) * 2.13;
+    sailboat.deployed.visible = boat.hoist > 0 && !anchored;
+    sailboat.furled.visible = boat.hoist < 0.35;
     sailboat.anchorLight.visible =
       sailboat.halo.visible =
       sailboat.rode.visible =
         anchored;
     sailboat.red.visible = !anchored && boat.dir > 0;
     sailboat.green.visible = !anchored && boat.dir < 0;
-    const yawTarget = anchored
-      ? boat.anchorYaw + Math.sin(w.t * 0.12) * 0.2
-      : (-boat.dir * Math.PI) / 2;
-    boat.yaw += (yawTarget - boat.yaw) * (1 - Math.exp(-w.dt * 0.7));
+    const apparentX = windVelocity.x + Math.sin(boat.yaw) * boat.speed;
+    const apparentZ = windVelocity.z + Math.cos(boat.yaw) * boat.speed;
+    const downwind = Math.atan2(apparentX, apparentZ) - boat.yaw;
+    sailboat.vane.rotation.y = downwind + Math.PI;
+    sailboat.streamers.children[0].rotation.y = downwind;
+    sailboat.streamers.children[1].rotation.y = downwind;
+    sailboat.streamers.rotation.x = flutter;
     const sx = Math.sin(boat.yaw),
       cz = Math.cos(boat.yaw);
     const x = root.position.x,
@@ -903,11 +1251,18 @@ export function createSurface(world, { ocean }) {
       -0.19,
       0.19,
     );
-    const heel = anchored ? 0 : boat.dir * 0.2;
+    const windHeel =
+      ((Math.sin(Math.abs(twa)) * helmState.wind) / 17) *
+      (helmState.sails === "stalled" ? 0.42 : 0.27) *
+      boat.hoist *
+      (helmState.sails === "luffing" || helmState.sails === "irons"
+        ? helmState.drive
+        : 1);
+    boat.heel = anchored ? 0 : boat.side * clamp(windHeel, 0, 25 * RAD);
     const roll = clamp(
-      Math.atan2(starboard - port, 3) * 0.35 + heel,
-      -0.31,
-      0.31,
+      Math.atan2(starboard - port, 3) * 0.35 + boat.heel,
+      -0.49,
+      0.49,
     );
     if (!boat.initialized || w.reduced) {
       boat.y = y;
@@ -922,6 +1277,8 @@ export function createSurface(world, { ocean }) {
       boat.pitch += boat.pv * w.dt;
       boat.roll += boat.rv * w.dt;
     }
+    helmState.speed = boat.phase === "away" ? 0 : boat.speed / KNOT;
+    helmState.heel = boat.roll / RAD;
     root.position.y = boat.y;
     root.rotation.set(boat.pitch, boat.yaw, boat.roll, "YXZ");
     root.userData.phase = boat.phase;
@@ -938,9 +1295,9 @@ export function createSurface(world, { ocean }) {
     sailContact.age = w.t;
     if (!w.reduced && root.visible) {
       boat.wake += w.dt;
-      if (boat.wake > 0.12) {
+      if (boat.wake > (anchored ? 0.12 : 0.55 / Math.max(0.5, boat.speed))) {
         boat.wake = 0;
-        if (!anchored)
+        if (!anchored && boat.speed > 0.3)
           particles.emit(
             x + sx * 5,
             y + 0.08,
@@ -1216,5 +1573,5 @@ export function createSurface(world, { ocean }) {
     particles.update(w, ocean);
   }
   updateSail(world);
-  return { update, contacts: () => contacts };
+  return { update, contacts: () => contacts, helm };
 }

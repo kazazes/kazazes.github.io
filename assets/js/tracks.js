@@ -23,9 +23,9 @@ const UNKNOWN_TEXT = UNKNOWN.map(prefixes);
 export function createTracks() {
   const states = new Map();
   const pool = [];
-  const labelY = new Float64Array(LABEL_LIMIT);
-  const labelX = new Float64Array(LABEL_LIMIT);
-  const labelW = new Float64Array(LABEL_LIMIT);
+  const labelY = new Float64Array(LABEL_LIMIT + 1);
+  const labelX = new Float64Array(LABEL_LIMIT + 1);
+  const labelW = new Float64Array(LABEL_LIMIT + 1);
   let serial = 417;
   let epoch = 0;
   let nextStar = -1;
@@ -77,6 +77,9 @@ export function createTracks() {
                 ? `${(track.name || "UNNAMED").toUpperCase()}  STAR  MAG ${(track.mag || 0).toFixed(1)}  NOT A THREAT`
                 : "";
     s.typed = prefixes(s.final);
+    s.hoverStar = false;
+    s.hover = false;
+    s.hoverText = "";
     s.text = "";
     s.measuredText = null;
     s.measuredFont = 0;
@@ -103,15 +106,73 @@ export function createTracks() {
     return moving ? "S/V  CIVILIAN  UNDER SAIL" : "S/V  CIVILIAN  AT ANCHOR";
   }
 
+  function hoverStar(s, track, frame) {
+    if (!s.hoverStar || !s.hover) {
+      const name = (track.name || track.designation || "UNNAMED").toUpperCase();
+      const designation = (track.designation || "").toUpperCase();
+      const identity =
+        designation && name !== designation ? `${name}  ${designation}` : name;
+      s.hoverText = `${identity}  MAG ${(track.mag || 0).toFixed(1)}`;
+      s.start = frame.t;
+      s.detect = 0;
+      s.acquire = 0.15;
+      s.classify = 0;
+    }
+    s.hoverStar = true;
+    s.hover = true;
+    s.lostAt = -1;
+    s.seen = epoch;
+    s.x = s.rawX = track.x;
+    s.y = s.rawY = track.y;
+    s.r = track.r;
+  }
+
+  function updateHover(s, frame) {
+    if (!s.hover && s.lostAt < 0) s.lostAt = frame.t;
+    const fade = s.lostAt < 0 ? 0 : clamp((frame.t - s.lostAt) / 0.2, 0, 1);
+    const age = frame.t - s.start;
+    s.box = frame.reduced ? 1 : 1 + 1.5 * Math.exp((-8 * age) / 0.15);
+    s.box += fade * 0.6;
+    s.alpha = 0.42 * (1 - fade);
+    s.full = true;
+    s.label = s.hover;
+    s.text = s.hoverText;
+    return fade >= 1;
+  }
+
   function update(frame, tracks) {
+    epoch++;
+    let hovered = null;
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].kind === "star" && tracks[i].hover) {
+        hovered = tracks[i];
+        break;
+      }
+    }
+    for (const s of states.values()) {
+      s.hover = Boolean(s.hover && hovered && s.id === hovered.id);
+      if (
+        (frame.reduced && (!hovered || s.id !== hovered.id)) ||
+        (hovered && s.kind === "star" && !s.hoverStar && s.id !== hovered.id)
+      ) {
+        states.delete(s.id);
+        pool.push(s);
+      }
+    }
+    if (hovered) {
+      starId = null;
+      nextStar = Math.max(nextStar, frame.t + 14);
+    }
     if (frame.reduced) {
-      for (const s of states.values()) pool.push(s);
-      states.clear();
       starId = null;
       nextStar = -1;
+      if (hovered) {
+        const s = states.get(hovered.id) || make(hovered, frame);
+        hoverStar(s, hovered, frame);
+        updateHover(s, frame);
+      }
       return;
     }
-    epoch++;
     if (nextStar < 0) nextStar = frame.t + rand(14, 26);
     let engagement = false;
     for (let i = 0; i < tracks.length; i++) {
@@ -124,7 +185,7 @@ export function createTracks() {
     }
     let star = null;
     let candidates = 0;
-    if (!engagement && starId === null && frame.t >= nextStar) {
+    if (!hovered && !engagement && starId === null && frame.t >= nextStar) {
       for (let i = 0; i < tracks.length; i++) {
         if (tracks[i].kind === "star" && Math.random() < 1 / ++candidates)
           star = tracks[i];
@@ -135,13 +196,18 @@ export function createTracks() {
     const lag = 1 - Math.exp(-frame.dt * 12);
     for (let i = 0; i < tracks.length; i++) {
       const track = tracks[i];
-      if (track.kind === "star" && track.id !== starId) continue;
+      if (track.kind === "star" && track.id !== starId && track !== hovered)
+        continue;
       let s = states.get(track.id);
       if (!s) {
         if (track.dead) continue;
         s = make(track, frame);
       }
       s.seen = epoch;
+      if (track === hovered) {
+        hoverStar(s, track, frame);
+        continue;
+      }
       if (s.lostAt >= 0) continue;
       if (
         s.kind === "uap" &&
@@ -177,6 +243,13 @@ export function createTracks() {
       for (const s of states.values()) {
         if ((s.kind === "geran" || s.kind === "uap") !== (priority === 0))
           continue;
+        if (s.hoverStar) {
+          if (updateHover(s, frame)) {
+            states.delete(s.id);
+            pool.push(s);
+          }
+          continue;
+        }
         s.label = false;
         if (s.seen !== epoch && s.lostAt < 0) s.lostAt = frame.t;
         if (s.lostAt >= 0 && frame.t - s.lostAt >= 0.4) {
@@ -314,7 +387,7 @@ export function createTracks() {
   }
 
   function draw(frame) {
-    if (frame.reduced) return;
+    if (frame.reduced && states.size === 0) return;
     const ctx = frame.ctx;
     const scale = frame.scale;
     const fontSize = Math.max(9, 10 * scale);
@@ -394,59 +467,69 @@ export function createTracks() {
     ctx.setLineDash(noDash);
     labelCount = 0;
     const lineHeight = fontSize + 6 * scale;
-    for (const s of states.values()) {
-      if (!s.label || !s.text || labelCount >= LABEL_LIMIT) continue;
-      if (s.measuredText !== s.text || s.measuredFont !== fontSize) {
-        s.width = ctx.measureText(s.text).width;
-        s.measuredText = s.text;
-        s.measuredFont = fontSize;
-      }
-      const width = s.width;
-      if (width > available) continue;
-      const edge = Math.max(s.r, 4 * scale) * s.box + 9 * scale;
-      let x = s.x + edge;
-      if (x + width > frame.w - margin) x = s.x - edge - width;
-      x = clamp(x, margin, Math.max(margin, frame.w - margin - width));
-      let y = clamp(
-        s.y - edge,
-        margin + lineHeight / 2,
-        Math.max(margin + lineHeight / 2, frame.h - margin - lineHeight / 2),
-      );
-      // A bounded two-way search avoids pushing a stack of labels off the bottom.
-      for (let attempt = 0; attempt < 16; attempt++) {
-        let overlap = false;
+    // Pointer requests get first choice of placement and do not spend a calm slot.
+    for (let pass = 0; pass < 2; pass++) {
+      for (const s of states.values()) {
+        if (s.hover !== (pass === 0)) continue;
+        if (!s.label || !s.text || labelCount >= LABEL_LIMIT + 1) continue;
+        if (s.measuredText !== s.text || s.measuredFont !== fontSize) {
+          s.width = ctx.measureText(s.text).width;
+          s.measuredText = s.text;
+          s.measuredFont = fontSize;
+        }
+        const width = s.width;
+        if (width > available) continue;
+        const edge = Math.max(s.r, 4 * scale) * s.box + 9 * scale;
+        let x = s.x + edge;
+        if (x + width > frame.w - margin) x = s.x - edge - width;
+        x = clamp(x, margin, Math.max(margin, frame.w - margin - width));
+        let y = clamp(
+          s.y - edge,
+          margin + lineHeight / 2,
+          Math.max(margin + lineHeight / 2, frame.h - margin - lineHeight / 2),
+        );
+        // A bounded two-way search avoids pushing a stack of labels off the bottom.
+        for (let attempt = 0; attempt < 16; attempt++) {
+          let overlap = false;
+          for (let j = 0; j < labelCount; j++) {
+            if (
+              Math.abs(y - labelY[j]) < lineHeight &&
+              x < labelX[j] + labelW[j] + margin &&
+              x + width + margin > labelX[j]
+            )
+              overlap = true;
+          }
+          if (!overlap) break;
+          const step = Math.ceil((attempt + 1) / 2) * lineHeight;
+          y = clamp(
+            s.y - edge + (attempt % 2 === 0 ? step : -step),
+            margin + lineHeight / 2,
+            Math.max(
+              margin + lineHeight / 2,
+              frame.h - margin - lineHeight / 2,
+            ),
+          );
+        }
+        let blocked = false;
         for (let j = 0; j < labelCount; j++) {
           if (
             Math.abs(y - labelY[j]) < lineHeight &&
             x < labelX[j] + labelW[j] + margin &&
             x + width + margin > labelX[j]
           )
-            overlap = true;
+            blocked = true;
         }
-        if (!overlap) break;
-        const step = Math.ceil((attempt + 1) / 2) * lineHeight;
-        y = clamp(
-          s.y - edge + (attempt % 2 === 0 ? step : -step),
-          margin + lineHeight / 2,
-          Math.max(margin + lineHeight / 2, frame.h - margin - lineHeight / 2),
-        );
+        if (blocked) continue;
+        labelX[labelCount] = x;
+        labelY[labelCount] = y;
+        labelW[labelCount++] = width;
+        ctx.fillStyle = COLORS[s.color];
+        // A label the visitor asked for by pointing reads brighter than ambient ones.
+        ctx.globalAlpha = s.hoverStar
+          ? Math.min(0.9, s.alpha * 2)
+          : Math.min(0.55, s.alpha);
+        ctx.fillText(s.text, x, y);
       }
-      let blocked = false;
-      for (let j = 0; j < labelCount; j++) {
-        if (
-          Math.abs(y - labelY[j]) < lineHeight &&
-          x < labelX[j] + labelW[j] + margin &&
-          x + width + margin > labelX[j]
-        )
-          blocked = true;
-      }
-      if (blocked) continue;
-      labelX[labelCount] = x;
-      labelY[labelCount] = y;
-      labelW[labelCount++] = width;
-      ctx.fillStyle = COLORS[s.color];
-      ctx.globalAlpha = Math.min(0.55, s.alpha);
-      ctx.fillText(s.text, x, y);
     }
     ctx.restore();
   }
